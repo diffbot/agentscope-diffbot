@@ -1,0 +1,28 @@
+name: live
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "23 16 1,15 * *" # 1st and 15th of each month
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: github.repository == 'diffbot/agentscope-diffbot'
+    runs-on: ubuntu-latest
+    env:
+      DIFFBOT_API_TOKEN: ${{ secrets.DIFFBOT_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: |
+          if [ -z "$DIFFBOT_API_TOKEN" ]; then
+            echo "::notice::DIFFBOT_API_TOKEN secret not set; skipping"
+            exit 0
+          fi
+          uv run pytest -m live tests/live

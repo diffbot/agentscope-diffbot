@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentscope-diffbot"
+version = "0.1.0"
+description = "Diffbot web search, extraction, Knowledge Graph and LLM tools for AgentScope 2.x agents"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Diffbot", email = "support@diffbot.com" }]
+requires-python = ">=3.11"
+dependencies = [
+  "agentscope>=2.0.3,<3",
+  "diffbot>=3.4.1,<4",
+  "httpx>=0.27",
+  "jsonschema>=4",
+]
+classifiers = [
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "License :: OSI Approved :: MIT License",
+  "Typing :: Typed",
+]
+keywords = ["agentscope", "diffbot", "agents", "tools", "knowledge graph", "web search"]
+
+[project.urls]
+Homepage = "https://github.com/diffbot/agentscope-diffbot"
+Issues = "https://github.com/diffbot/agentscope-diffbot/issues"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "pyright>=1.1.390"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentscope_diffbot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-m 'not live'"
+markers = ["live: calls the real Diffbot API (needs DIFFBOT_API_TOKEN)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
