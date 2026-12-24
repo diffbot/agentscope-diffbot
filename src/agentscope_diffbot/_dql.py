@@ -8,8 +8,8 @@ Input                      DQL clause
 organization (always)      ``type:Organization``
 name                       ``name:"..."``
 homepage                   ``homepageUri:"..."`` (scheme, ``www.`` and trailing
-                           ``/`` removed)
-industry                   ``industries:"..."``
+                           path, query and fragment removed)
+industry                   ``categories.name:"..."``
 city / country             ``location.city.name:"..."`` /
                            ``location.country.name:"..."``
 min/max_employees          ``nbEmployees>=N`` / ``nbEmployees<=N``
@@ -18,12 +18,15 @@ ownership                  ``isPublic:true`` / ``isPublic:false``
 person (always)            ``type:Person``
 employer / title           ``employments.employer.name:"..."`` /
                            ``employments.title:"..."``
+employer and title         ``employments.{employer.name:"..." title:"..."}``
+                           (both must match the same job)
 news (always)              ``type:Article``
 mentions / text / title    ``tags.label:"..."`` / ``text:"..."`` / ``title:"..."``
 publisher                  ``siteName:"..."``
 language                   ``language:"xx"`` (two lowercase letters)
 since / until              ``date>="YYYY-MM-DD"`` / ``date<="YYYY-MM-DD"``
 news (always, last)        ``sortBy:date``
+news (required)            at least one of mentions, text, title or publisher
 =========================  =====================================================
 
 Free-text values are always emitted as quoted string literals with ``\\`` and ``"``
@@ -76,6 +79,9 @@ def _text(clauses: list[str], dql_field: str, value: Any, *, field: str) -> None
 
 
 def _check_int(value: Any, *, field: str) -> int:
+    # JSON Schema "integer" accepts whole floats such as 10.0, so accept them here too.
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise DQLBuildError(f"{field} must be a non-negative integer")
     return value
@@ -108,8 +114,8 @@ def _iso_date(value: str, *, field: str) -> str:
 
 def _normalise_homepage(value: str) -> str:
     value = re.sub(r"^https?://", "", value.strip(), flags=re.IGNORECASE)
-    value = re.sub(r"^www\.", "", value, flags=re.IGNORECASE)
-    return value.rstrip("/")
+    host = re.split(r"[/?#]", value, maxsplit=1)[0]
+    return re.sub(r"^www\.", "", host, flags=re.IGNORECASE)
 
 
 def _finish(clauses: list[str], filters: int) -> str:
@@ -136,9 +142,11 @@ def build_organization_query(
     hp = _clean(homepage)
     if hp is not None:
         hp = _normalise_homepage(hp)
-        if hp:
-            clauses.append(f"homepageUri:{quote(hp, field='homepage')}")
-    _text(clauses, "industries", industry, field="industry")
+        if not hp:
+            # Dropping the filter would silently widen the search.
+            raise DQLBuildError("homepage must contain a domain, e.g. 'diffbot.com'")
+        clauses.append(f"homepageUri:{quote(hp, field='homepage')}")
+    _text(clauses, "categories.name", industry, field="industry")
     _text(clauses, "location.city.name", city, field="city")
     _text(clauses, "location.country.name", country, field="country")
     clauses += _int_range(
@@ -166,8 +174,16 @@ def build_person_query(
 ) -> str:
     clauses = ["type:Person"]
     _text(clauses, "name", name, field="name")
-    _text(clauses, "employments.employer.name", employer, field="employer")
-    _text(clauses, "employments.title", title, field="title")
+    employer_c, title_c = _clean(employer), _clean(title)
+    if employer_c and title_c:
+        # Separate clauses could match two different jobs.
+        clauses.append(
+            f"employments.{{employer.name:{quote(employer_c, field='employer')} "
+            f"title:{quote(title_c, field='title')}}}"
+        )
+    else:
+        _text(clauses, "employments.employer.name", employer_c, field="employer")
+        _text(clauses, "employments.title", title_c, field="title")
     _text(clauses, "location.city.name", city, field="city")
     _text(clauses, "location.country.name", country, field="country")
     return _finish(clauses, len(clauses) - 1)
@@ -188,6 +204,7 @@ def build_news_query(
     _text(clauses, "text", text, field="text")
     _text(clauses, "title", title, field="title")
     _text(clauses, "siteName", publisher, field="publisher")
+    content_filters = len(clauses) - 1
     lang = _clean(language)
     if lang is not None:
         if not LANGUAGE_RE.match(lang):
@@ -202,5 +219,7 @@ def build_news_query(
         clauses.append(f'date>="{since_d}"')
     if until_d:
         clauses.append(f'date<="{until_d}"')
-    result = _finish(clauses, len(clauses) - 1)
-    return f"{result} sortBy:date"
+    if content_filters == 0:
+        # A bare language or date filter matches too much and can time out.
+        raise DQLBuildError("Provide at least one of: mentions, text, title or publisher.")
+    return " ".join([*clauses, "sortBy:date"])

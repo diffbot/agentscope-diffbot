@@ -4,8 +4,8 @@ from typing import Any
 
 from diffbot import DiffbotAsync
 
-from ._base import DiffbotToolBase
-from ._format import project_web_result, to_json
+from ._base import DiffbotToolBase, require_list
+from ._format import project_web_result, render_list
 
 
 class DiffbotWebSearch(DiffbotToolBase):
@@ -21,6 +21,7 @@ class DiffbotWebSearch(DiffbotToolBase):
             "query": {
                 "type": "string",
                 "minLength": 1,
+                "maxLength": 2_000,
                 "description": "The web search query.",
             },
             "num_results": {
@@ -36,9 +37,11 @@ class DiffbotWebSearch(DiffbotToolBase):
 
     async def _run(self, db: DiffbotAsync, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         query = args["query"]
-        raw = await db.web_search(query, num_results=args.get("num_results"))
-        results = raw.get("search_results") if isinstance(raw, dict) else None
-        results = results if isinstance(results, list) else []
-        projected = [project_web_result(r) for r in results]
-        text = f"Diffbot web search for {query!r}: {len(projected)} results\n{to_json(projected)}"
-        return text, {"diffbot": raw}
+        num_results = args.get("num_results")
+        raw = await db.web_search(
+            query, num_results=None if num_results is None else int(num_results)
+        )
+        projected = [project_web_result(r) for r in require_list(raw, "search_results")]
+        header = f"Diffbot web search for {query!r}: {len(projected)} results"
+        text, shown = render_list(header, projected, self._max_output_chars)
+        return text, self._metadata({"results": projected[:shown]}, raw)
