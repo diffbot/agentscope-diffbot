@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from diffbot import DiffbotAsync
 
-from ._base import DiffbotToolBase
+from ._base import DiffbotToolBase, ToolFailure
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 class DiffbotLLMAsk(DiffbotToolBase):
@@ -18,7 +21,12 @@ class DiffbotLLMAsk(DiffbotToolBase):
     input_schema = {
         "type": "object",
         "properties": {
-            "question": {"type": "string", "minLength": 1, "description": "The question."},
+            "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 10_000,
+                "description": "The question.",
+            },
             "json_schema": {
                 "type": "object",
                 "description": "Optional JSON Schema the answer must conform to.",
@@ -35,6 +43,8 @@ class DiffbotLLMAsk(DiffbotToolBase):
             result: Any = await db.ask_json(messages, schema)
             text = json.dumps(result, ensure_ascii=False, indent=2)
         else:
-            text = "".join([chunk async for chunk in db.ask(messages)])
-            result = text
+            answer = "".join([chunk async for chunk in db.ask(messages)])
+            text = result = _THINK_BLOCK.sub("", answer).strip()
+            if not text:
+                raise ToolFailure("Diffbot returned an empty answer; try again.")
         return text, {"answer": result}

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import diffbot
 import httpx
 import pytest
@@ -72,12 +74,52 @@ async def test_shared_client_and_lifecycle():
     first = await a._client.get()
     assert await b._client.get() is first
     await tools.close()
-    assert a._client._client is None
+    assert not a._client._clients
     second = await a._client.get()
     assert second is not first
     async with tools:
         pass
-    assert a._client._client is None
+    assert not a._client._clients
+
+
+def test_each_event_loop_gets_its_own_client():
+    client = DiffbotClient(TOKEN)
+    loop_a, loop_b = asyncio.new_event_loop(), asyncio.new_event_loop()
+    try:
+        a = loop_a.run_until_complete(client.get())
+        b = loop_b.run_until_complete(client.get())
+        assert a is not b
+        # Going back to the first loop reuses its client instead of replacing it.
+        assert loop_a.run_until_complete(client.get()) is a
+        loop_b.run_until_complete(client.close())
+        assert b._http.is_closed and not a._http.is_closed
+        loop_a.run_until_complete(client.close())
+        assert a._http.is_closed
+    finally:
+        loop_a.close()
+        loop_b.close()
+
+
+def test_clients_of_closed_loops_are_dropped():
+    client = DiffbotClient(TOKEN)
+    old = asyncio.new_event_loop()
+    old.run_until_complete(client.get())
+    old.close()
+    new = asyncio.new_event_loop()
+    try:
+        new.run_until_complete(client.get())
+        assert list(client._clients) == [new]
+    finally:
+        new.run_until_complete(client.close())
+        new.close()
+
+
+@pytest.mark.parametrize("value", [0, -5])
+def test_max_output_chars_must_be_positive(value):
+    with pytest.raises(ValueError, match="max_output_chars"):
+        DiffbotTools(token=TOKEN, max_output_chars=value)
+    with pytest.raises(ValueError, match="max_output_chars"):
+        DiffbotWebSearch(token=TOKEN, max_output_chars=value)
 
 
 def test_tool_group():

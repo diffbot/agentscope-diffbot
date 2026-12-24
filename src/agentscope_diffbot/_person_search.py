@@ -32,5 +32,5 @@ class DiffbotPersonSearch(DQLSearchTool):
     def _build(self, **filters: Any) -> str:
         return build_person_query(**filters)
 
-    def _project(self, entity: Any) -> Any:
-        return project_person(entity)
+    def _project(self, entity: Any, args: dict[str, Any]) -> Any:
+        return project_person(entity, employer=args.get("employer"), title=args.get("title"))

@@ -1,0 +1,42 @@
+name: compat
+
+# Early warning for upstream AgentScope changes, kept off pull requests so that outside
+# releases don't change PR results. Offline tests only; no token.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 15 1,15 * *" # 1st and 15th of each month
+
+permissions:
+  contents: read
+
+jobs:
+  agentscope-latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv pip install --upgrade "agentscope>=2.0.3,<3"
+      - run: uv run --no-sync pytest
+
+  agentscope-main:
+    # Unreleased code: failures here are informational.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv pip install "agentscope @ git+https://github.com/agentscope-ai/agentscope@main"
+      - run: uv run --no-sync pytest

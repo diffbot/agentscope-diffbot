@@ -4,7 +4,9 @@ import httpx
 import pytest
 from agentscope.message import ToolResultState
 
-from .conftest import TOKEN, make_tools, text_of, tool_named
+from agentscope_diffbot import DiffbotTools
+
+from .conftest import TOKEN, make_tools, make_transport, text_of, tool_named
 
 
 def _status(code, **kw):
@@ -61,3 +63,113 @@ async def test_token_in_success_payload_is_scrubbed():
     assert chunk.state == ToolResultState.SUCCESS
     assert TOKEN not in text_of(chunk)
     assert TOKEN not in repr(chunk.metadata)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("diffbot_web_search", {"query": "x"}),
+        ("diffbot_organization_search", {"name": "x"}),
+        ("diffbot_news_search", {"mentions": "x"}),
+        ("diffbot_kg_query", {"query": "type:Person"}),
+    ],
+)
+async def test_missing_result_list_is_an_error_but_empty_is_not(tool, args):
+    tools = make_tools(_status(200, json={"error": "upstream broke"}), include_kg_query=True)
+    chunk = await tool_named(tools, tool)(**args)
+    assert chunk.state == ToolResultState.ERROR
+    assert "upstream broke" in text_of(chunk)
+    tools = make_tools(_status(200, json={"data": [], "search_results": []}), include_kg_query=True)
+    chunk = await tool_named(tools, tool)(**args)
+    assert chunk.state == ToolResultState.SUCCESS
+
+
+def _sse(*lines):
+    return _status(200, text="".join(f"{line}\n\n" for line in lines))
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["data: [DONE]"],
+        ['data: {"error": "boom"}', "data: [DONE]"],
+        ['data: {"choices":[{"delta":{"content":"<think>hm</think>"}}]}', "data: [DONE]"],
+    ],
+)
+async def test_empty_answer_is_an_error(lines):
+    chunk = await tool_named(make_tools(_sse(*lines)), "diffbot_llm_ask")(question="q")
+    assert chunk.state == ToolResultState.ERROR
+    assert "empty answer" in text_of(chunk)
+
+
+async def test_think_block_is_removed():
+    handler = _sse(
+        'data: {"choices":[{"delta":{"content":"<think>a\\nb</think>\\n\\nYes."}}]}',
+        "data: [DONE]",
+    )
+    chunk = await tool_named(make_tools(handler), "diffbot_llm_ask")(question="q")
+    assert text_of(chunk) == "Yes."
+    assert chunk.metadata["answer"] == "Yes."
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "handler", "expected"),
+    [
+        (
+            "diffbot_web_search",
+            {"query": "x"},
+            _status(200, text="<html>"),
+            "unexpected response",
+        ),
+        (
+            "diffbot_extract",
+            {"url": "https://a.com"},
+            _status(200, text="null"),
+            "unexpected response",
+        ),
+        (
+            "diffbot_web_search",
+            {"query": "x"},
+            _raise(httpx.InvalidURL(f"too long ?token={TOKEN}")),
+            "invalid URL",
+        ),
+        ("diffbot_web_search", {"query": "x" * 70_000}, _status(200), "Invalid arguments"),
+        ("diffbot_llm_ask", {"question": "x" * 10_001}, _status(200), "Invalid arguments"),
+        ("diffbot_kg_query", {"query": "x" * 10_001}, _status(200), "Invalid arguments"),
+        ("diffbot_extract", {"url": "https://a.com/" + "x" * 70_000}, _status(200), "url must"),
+        (
+            "diffbot_web_search",
+            {"query": "x"},
+            _status(500, json={"message": TOKEN * 5000}),
+            "API error 500",
+        ),
+    ],
+)
+async def test_failures_are_short_chunks_without_token(tool, args, handler, expected):
+    chunk = await tool_named(make_tools(handler, include_kg_query=True), tool)(**args)
+    assert chunk.state == ToolResultState.ERROR
+    assert expected in text_of(chunk)
+    assert len(text_of(chunk)) < 1_100
+    assert len(chunk.metadata["error"]) < 1_100
+    assert TOKEN not in text_of(chunk)
+
+
+def _default_tools(handler, seen):
+    """Default retry and timeout settings (``make_tools`` disables retries)."""
+    return DiffbotTools(token=TOKEN, transport=make_transport(handler, seen))
+
+
+async def test_timeout_is_retried_once_by_default():
+    seen: list[httpx.Request] = []
+    tools = _default_tools(_raise(httpx.ReadTimeout("slow")), seen)
+    chunk = await tool_named(tools, "diffbot_web_search")(query="x")
+    assert "timed out" in text_of(chunk)
+    assert len(seen) == 2
+
+
+async def test_extract_timeouts():
+    seen: list[httpx.Request] = []
+    tools = _default_tools(_status(200, json={"objects": [{"text": "b"}]}), seen)
+    await tool_named(tools, "diffbot_extract")(url="https://a.com")
+    assert seen[0].url.params["timeout"] == "30000"
+    assert seen[0].extensions["timeout"]["read"] == 60.0

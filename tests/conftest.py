@@ -13,7 +13,10 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 @pytest.fixture(autouse=True)
-def _no_env_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_env_token(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep offline tests independent of the developer's token; live tests need it."""
+    if request.node.get_closest_marker("live"):
+        return
     monkeypatch.delenv("DIFFBOT_API_TOKEN", raising=False)
 
 
