@@ -20,13 +20,34 @@ from diffbot import (
     RetryPolicy,
 )
 
-from ._client import DiffbotClient
+from ._client import DEFAULT_TIMEOUT, DiffbotClient
 from ._dql import DQLBuildError
 from ._format import truncate
 
 
 class ToolFailure(Exception):
     """A recoverable failure whose message is safe to show to the model."""
+
+
+MAX_ERROR_CHARS = 1_000
+
+
+def require_list(raw: Any, key: str) -> list[Any]:
+    """``raw[key]``, failing if it is missing so an error body never reads as "no results"."""
+    value = raw.get(key) if isinstance(raw, dict) else None
+    if not isinstance(value, list):
+        message = "Diffbot returned an unexpected response (no result list)."
+        detail = (raw.get("error") or raw.get("message")) if isinstance(raw, dict) else None
+        if isinstance(detail, str):
+            message += f" {detail}"
+        raise ToolFailure(message)
+    return value
+
+
+def check_max_output_chars(value: int) -> int:
+    if value < 1:
+        raise ValueError("max_output_chars must be at least 1")
+    return value
 
 
 class DiffbotToolBase(ToolBase):
@@ -40,8 +61,9 @@ class DiffbotToolBase(ToolBase):
         self,
         token: str | None = None,
         *,
-        timeout: float = 30.0,
+        timeout: float = DEFAULT_TIMEOUT,
         max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
+        include_raw: bool = False,
         retry: RetryPolicy | bool | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         client: DiffbotClient | None = None,
@@ -52,7 +74,12 @@ class DiffbotToolBase(ToolBase):
             token, timeout=timeout, retry=retry, transport=transport
         )
         self._owns_client = client is None
-        self._max_output_chars = max_output_chars
+        self._max_output_chars = check_max_output_chars(max_output_chars)
+        self._include_raw = include_raw
+
+    def _metadata(self, summary: dict[str, Any], raw: Any) -> dict[str, Any]:
+        """``summary``, plus the full Diffbot response only if ``include_raw`` was set."""
+        return {**summary, "diffbot": raw} if self._include_raw else summary
 
     async def check_permissions(
         self, tool_input: dict, context: PermissionContext
@@ -93,6 +120,11 @@ class DiffbotToolBase(ToolBase):
             return self._error("Diffbot request timed out; try again or raise the timeout.")
         except httpx.HTTPError as e:
             return self._error(f"Network error contacting Diffbot ({type(e).__name__}).")
+        except httpx.InvalidURL:
+            return self._error("The request is too long or has an invalid URL.")
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            # E.g. a 200 response that is not JSON, or not the expected shape.
+            return self._error("Diffbot returned an unexpected response.")
         scrub = self._client.scrub
         return ToolChunk(
             content=[TextBlock(text=truncate(scrub(text), self._max_output_chars))],
@@ -105,7 +137,7 @@ class DiffbotToolBase(ToolBase):
         raise NotImplementedError
 
     def _error(self, msg: str) -> ToolChunk:
-        msg = self._client.scrub(msg)
+        msg = truncate(self._client.scrub(msg), MAX_ERROR_CHARS)
         return ToolChunk(
             content=[TextBlock(text=msg)],
             state=ToolResultState.ERROR,

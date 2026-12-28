@@ -7,8 +7,8 @@ import httpx
 from agentscope.tool import ToolBase, ToolGroup
 from diffbot import RetryPolicy
 
-from ._base import DiffbotToolBase
-from ._client import DiffbotClient
+from ._base import DiffbotToolBase, check_max_output_chars
+from ._client import DEFAULT_TIMEOUT, DiffbotClient
 from ._extract import DiffbotExtract
 from ._kg_query import DiffbotKGQuery
 from ._llm_ask import DiffbotLLMAsk
@@ -45,16 +45,18 @@ class DiffbotTools:
         self,
         token: str | None = None,
         *,
-        timeout: float = 30.0,
+        timeout: float = DEFAULT_TIMEOUT,
         include_kg_query: bool = False,
         max_output_chars: int = DiffbotToolBase.DEFAULT_MAX_OUTPUT_CHARS,
+        include_raw: bool = False,
         retry: RetryPolicy | bool | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         # Resolves the token eagerly so a missing token fails at construction.
         self._client = DiffbotClient(token, timeout=timeout, retry=retry, transport=transport)
         self._include_kg_query = include_kg_query
-        self._max_output_chars = max_output_chars
+        self._max_output_chars = check_max_output_chars(max_output_chars)
+        self._include_raw = include_raw
         self._tools: list[DiffbotToolBase] | None = None
 
     def tools(self) -> list[DiffbotToolBase]:
@@ -63,7 +65,12 @@ class DiffbotTools:
             if self._include_kg_query:
                 classes.append(DiffbotKGQuery)
             self._tools = [
-                cls(client=self._client, max_output_chars=self._max_output_chars) for cls in classes
+                cls(
+                    client=self._client,
+                    max_output_chars=self._max_output_chars,
+                    include_raw=self._include_raw,
+                )
+                for cls in classes
             ]
         return list(self._tools)
 

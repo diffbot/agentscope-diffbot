@@ -44,5 +44,5 @@ class DiffbotOrganizationSearch(DQLSearchTool):
     def _build(self, **filters: Any) -> str:
         return build_organization_query(**filters)
 
-    def _project(self, entity: Any) -> Any:
+    def _project(self, entity: Any, args: dict[str, Any]) -> Any:
         return project_organization(entity)

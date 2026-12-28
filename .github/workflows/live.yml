@@ -1,5 +1,6 @@
 name: live
 
+# Never add pull_request or pull_request_target: this workflow reads a token.
 on:
   push:
     branches: [main]
@@ -10,19 +11,42 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: live
+  cancel-in-progress: false
+
 jobs:
   live:
     if: github.repository == 'diffbot/agentscope-diffbot'
     runs-on: ubuntu-latest
-    env:
-      DIFFBOT_API_TOKEN: ${{ secrets.DIFFBOT_API_TOKEN }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
-      - run: uv sync --frozen
-      - run: |
-          if [ -z "$DIFFBOT_API_TOKEN" ]; then
-            echo "::notice::DIFFBOT_API_TOKEN secret not set; skipping"
-            exit 0
+      # Without the secret, push and scheduled runs skip with a notice; a manual run fails.
+      - name: Check for a live token
+        id: token
+        env:
+          DIFFBOT_API_TOKEN: ${{ secrets.DIFFBOT_API_TOKEN }}
+        run: |
+          if [ -n "$DIFFBOT_API_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::DIFFBOT_API_TOKEN is not set for this repository."
+            exit 1
+          else
+            echo "::notice::DIFFBOT_API_TOKEN is not set for this repository; live smoke tests were SKIPPED. Add the secret to run them."
           fi
-          uv run pytest -m live tests/live
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.available == 'true'
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        if: steps.token.outputs.available == 'true'
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+        if: steps.token.outputs.available == 'true'
+      - name: Live smoke tests
+        if: steps.token.outputs.available == 'true'
+        env:
+          DIFFBOT_API_TOKEN: ${{ secrets.DIFFBOT_API_TOKEN }}
+        run: uv run pytest -m live tests/live

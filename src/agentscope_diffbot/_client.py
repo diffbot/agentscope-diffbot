@@ -6,12 +6,18 @@ import asyncio
 import logging
 import os
 import re
+import threading
+import weakref
 from typing import Any
 
 import httpx
 from diffbot import DiffbotAsync, RetryPolicy
 
 TOKEN_ENV_VAR = "DIFFBOT_API_TOKEN"
+# Longer than the 30 s Diffbot spends fetching a page, so the client doesn't give up first.
+DEFAULT_TIMEOUT = 60.0
+# One retry: each attempt after a timeout can repeat paid work.
+DEFAULT_MAX_ATTEMPTS = 2
 
 
 _TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s\"']+")
@@ -57,45 +63,55 @@ def _resolve_token(token: str | None) -> str:
 
 
 class DiffbotClient:
-    """Shares one ``DiffbotAsync`` between tools; created lazily on first use."""
+    """Shares one ``DiffbotAsync`` per event loop between tools; created lazily on first use."""
 
     def __init__(
         self,
         token: str | None = None,
         *,
-        timeout: float = 30.0,
+        timeout: float = DEFAULT_TIMEOUT,
         retry: RetryPolicy | bool | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._token = _resolve_token(token)
         self._timeout = timeout
-        self._retry = retry
+        self._retry = (
+            RetryPolicy(max_attempts=DEFAULT_MAX_ATTEMPTS)
+            if retry is None or retry is True
+            else retry
+        )
         self._transport = transport
-        self._client: DiffbotAsync | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
+        self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, DiffbotAsync] = (
+            weakref.WeakKeyDictionary()
+        )
+        self._lock = threading.Lock()
 
     async def get(self) -> DiffbotAsync:
-        """Return the shared client, recreating it if the event loop changed.
+        """Return the client for the running event loop, creating it if needed.
 
         httpx connection pools are bound to the loop that created them.
         """
         loop = asyncio.get_running_loop()
-        if self._client is None or self._loop is not loop:
-            # A client that belongs to another loop is dropped, not closed.
-            self._client = DiffbotAsync(
-                self._token,
-                timeout=self._timeout,
-                retry=self._retry,
-                transport=self._transport,
-            )
-            self._loop = loop
-        return self._client
+        with self._lock:
+            # Open connections can keep a dead loop alive, so drop closed loops explicitly.
+            for old in [other for other in self._clients if other.is_closed()]:
+                del self._clients[old]
+            client = self._clients.get(loop)
+            if client is None:
+                client = self._clients[loop] = DiffbotAsync(
+                    self._token,
+                    timeout=self._timeout,
+                    retry=self._retry,
+                    transport=self._transport,
+                )
+        return client
 
     async def close(self) -> None:
-        if self._client is not None and self._loop is asyncio.get_running_loop():
-            await self._client.close()
-        self._client = None
-        self._loop = None
+        """Close the current event loop's client. Other loops' clients are left alone."""
+        with self._lock:
+            client = self._clients.pop(asyncio.get_running_loop(), None)
+        if client is not None:
+            await client.close()
 
     def scrub(self, value: Any) -> Any:
         """Recursively replace the token in strings, dicts and lists with ``***``."""

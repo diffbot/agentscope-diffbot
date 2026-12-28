@@ -91,7 +91,7 @@ def _fake_diffbot(request: httpx.Request) -> httpx.Response:
     if path == "/api/v1/web_search":
         return httpx.Response(200, json={"search_results": [{"pageUrl": "https://a.com"}]})
     if path.startswith("/v3/"):
-        return httpx.Response(200, json={"objects": [{"title": "T", "markdown": "body"}]})
+        return httpx.Response(200, json={"objects": [{"title": "T", "content": "body"}]})
     if path.endswith("/dql"):
         return httpx.Response(200, json={"hits": 1, "data": [{"entity": {"name": "Diffbot"}}]})
     if path.endswith("/chat/completions"):

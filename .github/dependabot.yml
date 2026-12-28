@@ -1,15 +1,26 @@
+# Floor rule: a range changes only when a fresh install would not pick up the new release,
+# or a change here needs it (that bump is done by hand).
 version: 2
 updates:
   - package-ecosystem: uv
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    versioning-strategy: increase-if-necessary
     allow:
       - dependency-name: diffbot
+    groups:
+      diffbot:
+        patterns:
+          - diffbot
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 2
     groups:
-      actions:
-        patterns: ["*"]
+      github-actions:
+        patterns:
+          - "*"

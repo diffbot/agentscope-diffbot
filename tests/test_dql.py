@@ -14,7 +14,10 @@ from agentscope_diffbot._dql import (
         ({"name": "Diffbot"}, 'type:Organization name:"Diffbot"'),
         ({"homepage": "https://www.Example.com/"}, 'type:Organization homepageUri:"Example.com"'),
         ({"homepage": "example.com"}, 'type:Organization homepageUri:"example.com"'),
-        ({"industry": "Software"}, 'type:Organization industries:"Software"'),
+        (
+            {"industry": "Software Companies"},
+            'type:Organization categories.name:"Software Companies"',
+        ),
         ({"city": "Menlo Park"}, 'type:Organization location.city.name:"Menlo Park"'),
         ({"country": "France"}, 'type:Organization location.country.name:"France"'),
         ({"min_employees": 10}, "type:Organization nbEmployees>=10"),
@@ -27,7 +30,7 @@ from agentscope_diffbot._dql import (
         ({"ownership": "private"}, "type:Organization isPublic:false"),
         (
             {"name": "A", "industry": "B", "min_employees": 5, "ownership": "private"},
-            'type:Organization name:"A" industries:"B" nbEmployees>=5 isPublic:false',
+            'type:Organization name:"A" categories.name:"B" nbEmployees>=5 isPublic:false',
         ),
     ],
 )
@@ -58,10 +61,10 @@ def test_person(kwargs, expected):
         ({"text": "ai"}, 'type:Article text:"ai" sortBy:date'),
         ({"title": "t"}, 'type:Article title:"t" sortBy:date'),
         ({"publisher": "Reuters"}, 'type:Article siteName:"Reuters" sortBy:date'),
-        ({"language": "en"}, 'type:Article language:"en" sortBy:date'),
+        ({"text": "ai", "language": "en"}, 'type:Article text:"ai" language:"en" sortBy:date'),
         (
-            {"since": "2024-01-05T10:00:00Z", "until": "2024-02-01"},
-            'type:Article date>="2024-01-05" date<="2024-02-01" sortBy:date',
+            {"title": "t", "since": "2024-01-05T10:00:00Z", "until": "2024-02-01"},
+            'type:Article title:"t" date>="2024-01-05" date<="2024-02-01" sortBy:date',
         ),
     ],
 )
@@ -119,7 +122,7 @@ def test_bad_ownership_and_language():
         build_organization_query(ownership="nonprofit")
     for lang in ("english", "EN", "e"):
         with pytest.raises(DQLBuildError):
-            build_news_query(language=lang)
+            build_news_query(text="x", language=lang)
 
 
 @pytest.mark.parametrize("bad", [-1, True, 1.5, "3"])
@@ -135,6 +138,40 @@ def test_min_gt_max():
 
 def test_bad_dates():
     with pytest.raises(DQLBuildError):
-        build_news_query(since="yesterday")
-    with pytest.raises(DQLBuildError):
-        build_news_query(since="2024-02-01", until="2024-01-01")
+        build_news_query(text="x", since="yesterday")
+    with pytest.raises(DQLBuildError, match="after"):
+        build_news_query(text="x", since="2024-02-01", until="2024-01-01")
+
+
+def test_employer_and_title_must_match_the_same_job():
+    assert build_person_query(employer="Acme", title="CEO") == (
+        'type:Person employments.{employer.name:"Acme" title:"CEO"}'
+    )
+
+
+@pytest.mark.parametrize("homepage", ["https://www./", "http://", "www.", "/about"])
+def test_homepage_without_domain_is_rejected(homepage):
+    with pytest.raises(DQLBuildError, match="homepage"):
+        build_organization_query(name="A", homepage=homepage)
+
+
+@pytest.mark.parametrize(
+    "homepage",
+    ["https://www.example.com/about?x=1", "example.com?x=1", "http://example.com#top"],
+)
+def test_homepage_keeps_only_the_host(homepage):
+    assert build_organization_query(homepage=homepage) == (
+        'type:Organization homepageUri:"example.com"'
+    )
+
+
+def test_whole_floats_are_integers():
+    assert build_organization_query(min_employees=10.0) == "type:Organization nbEmployees>=10"
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"language": "en"}, {"since": "2024-01-01"}, {"until": "2024-01-01"}]
+)
+def test_news_needs_a_content_filter(kwargs):
+    with pytest.raises(DQLBuildError, match="mentions, text, title or publisher"):
+        build_news_query(**kwargs)
